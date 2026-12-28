@@ -1,0 +1,12 @@
+{
+  "name": "kite-option-difference",
+  "version": "1.0.0",
+  "description": "Minimal live NFO NIFTY options (A - B) difference dashboard powered by Zerodha kite CLI WebSocket ticks.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

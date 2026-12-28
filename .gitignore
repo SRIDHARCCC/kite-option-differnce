@@ -1,0 +1,12 @@
+# Personal saved option rows
+rows.json
+rows.json.tmp
+
+# Logs & local env
+*.log
+.env
+.env.*
+
+# OS files
+Thumbs.db
+.DS_Store

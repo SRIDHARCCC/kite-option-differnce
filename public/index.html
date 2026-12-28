@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NIFTY Options Diff — Kite</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Minimal Kite-style top bar with NIFTY 50 & BANKNIFTY -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
+          <polygon points="16,3 29,16 16,29 3,16" fill="#ff5722" />
+          <polygon points="16,3 29,16 16,16" fill="#f9845e" />
+          <polygon points="16,16 29,16 16,29" fill="#d84315" />
+        </svg>
+        <span class="brand-name">NIFTY Options</span>
+      </div>
+
+      <div class="indices">
+        <div class="index-item" id="idxNiftyWrap">
+          <span class="index-label">NIFTY 50</span>
+          <span class="index-price" id="idxNiftyPrice">--</span>
+          <span class="index-change" id="idxNiftyChange">--</span>
+        </div>
+        <span class="index-sep"></span>
+        <div class="index-item" id="idxBankWrap">
+          <span class="index-label">BANKNIFTY</span>
+          <span class="index-price" id="idxBankPrice">--</span>
+          <span class="index-change" id="idxBankChange">--</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="status-pill" id="statusPill">
+        <span class="status-dot"></span>
+        <span id="statusText">Connecting…</span>
+      </div>
+      <span class="time-text" id="lastUpdated">--:--:--</span>
+      <button class="btn btn-sm btn-logout" id="logoutBtn" type="button" title="Run kite auth logout">Logout</button>
+    </div>
+  </header>
+
+  <!-- Auth expired banner (auto-hidden when logged in) -->
+  <div class="auth-banner" id="authBanner" role="alert" hidden>
+    <div class="auth-msg">
+      <strong>Kite session expired or not logged in.</strong>
+      <span>Run <code>kite auth login</code> in your terminal to reconnect live prices.</span>
+    </div>
+    <div class="auth-actions">
+      <button class="btn btn-sm btn-primary" id="openLoginBtn" type="button">Open Login Terminal</button>
+      <button class="btn btn-sm" id="copyAuthCmdBtn" type="button">Copy command</button>
+      <button class="btn btn-sm" id="retryAuthBtn" type="button">Retry</button>
+    </div>
+  </div>
+
+  <!-- Minimal Two-Column Options Difference Desk -->
+  <main class="container">
+    <div class="page-head">
+      <div>
+        <h1>NFO NIFTY Options Difference</h1>
+        <p class="subtitle">Pick Expiry, Strike, and CE / PE in both columns to see the live difference (A − B).</p>
+      </div>
+      <button class="btn btn-primary" id="addRowBtn" type="button">+ Add Row</button>
+    </div>
+
+    <div class="tabs-bar" id="tabsBar" role="tablist" aria-label="Option Spread Tabs">
+      <button class="tab-btn active" type="button" role="tab" data-tab="0" aria-selected="true">Tab 1</button>
+      <button class="tab-btn" type="button" role="tab" data-tab="1" aria-selected="false">Tab 2</button>
+      <button class="tab-btn" type="button" role="tab" data-tab="2" aria-selected="false">Tab 3</button>
+    </div>
+
+    <div class="table-card">
+      <div class="table-scroll">
+        <table class="opt-table">
+          <thead>
+            <tr>
+              <th class="col-num">#</th>
+              <th>Option A <span class="th-sub">Expiry • Strike • CE/PE</span></th>
+              <th>Option B <span class="th-sub">Expiry • Strike • CE/PE</span></th>
+              <th class="col-diff num">Difference (A − B)</th>
+              <th class="col-act"></th>
+            </tr>
+          </thead>
+          <tbody id="rowsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <!-- Shared strike datalists populated per expiry -->
+  <div id="datalistsHost"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
