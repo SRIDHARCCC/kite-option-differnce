@@ -6,6 +6,7 @@ A minimal, zero-dependency local web dashboard for comparing live **NFO NIFTY op
 - **Live top bar:** `NIFTY 50` and `BANKNIFTY` streaming in real time
 - **3 independent tabs:** Manage separate watch/spread lists with **Add Row** and **Delete** (saved locally to `rows.json` inside this folder)
 - **NFO NIFTY options only:** Pick **Expiry**, **Strike** (autocomplete from active contracts), and **`CE` / `PE`** in both columns
+- **Column bulk controls (`ALL`):** Change **Expiry**, switch **`CE` / `PE`**, or shift existing strikes by **`−100` / `+100`** across the entire Option A or Option B column at once (persisted automatically to `rows.json` and `localStorage`)
 - **Live `A − B` difference:** Shows absolute difference and percentage vs. `B`
 - **Shared WebSocket:** Single `kite stream ticks --json` connection pushed to the browser over SSE (no HTTP quote polling rate limits)
 - **Built-in auth controls:**
