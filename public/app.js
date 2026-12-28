@@ -17,6 +17,7 @@
   let saveFileTimer = null;
 
   const tabsBar = document.getElementById("tabsBar");
+  const bulkRow = document.getElementById("bulkRow");
   const rowsBody = document.getElementById("rowsBody");
   const datalistsHost = document.getElementById("datalistsHost");
   const addRowBtn = document.getElementById("addRowBtn");
@@ -188,6 +189,33 @@
       .join("");
   }
 
+  function syncBulkControls() {
+    if (!bulkRow) return;
+    for (const side of ["a", "b"]) {
+      const sel = bulkRow.querySelector(`select[data-bulk-side="${side}"][data-bulk-field="expiry"]`);
+      if (sel) {
+        const expValues = [...new Set(rows.map((r) => r[side].expiry).filter(Boolean))];
+        const sharedExp = expValues.length === 1 && rows.every((r) => r[side].expiry === expValues[0]) ? expValues[0] : "";
+        const mixedOpt = expValues.length > 1 ? `<option value="" selected disabled>Mixed expiries</option>` : "";
+        const expOpts = optionsMeta.expiries.length
+          ? optionsMeta.expiries
+              .map(
+                (exp) =>
+                  `<option value="${exp}" ${sharedExp === exp ? "selected" : ""}>${fmtExpiryLabel(exp)}</option>`
+              )
+              .join("")
+          : `<option value="">Loading…</option>`;
+        sel.innerHTML = mixedOpt + expOpts;
+      }
+
+      const types = [...new Set(rows.map((r) => r[side].type))];
+      const sharedType = types.length === 1 ? types[0] : "";
+      bulkRow.querySelectorAll(`.bulk-type-btn[data-bulk-side="${side}"]`).forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.bulkType === sharedType);
+      });
+    }
+  }
+
   function ensureDefaultExpiries() {
     const firstExp = optionsMeta.expiries[0] || "";
     if (!firstExp) return;
@@ -270,6 +298,7 @@
         `
       )
       .join("");
+    syncBulkControls();
     updateValues();
   }
 
@@ -459,6 +488,59 @@
   }
 
   // Events
+  if (bulkRow) {
+    bulkRow.addEventListener("change", (e) => {
+      const sel = e.target.closest("select[data-bulk-field='expiry']");
+      if (!sel || !sel.value) return;
+      const side = sel.dataset.bulkSide;
+      for (const r of rows) {
+        r[side].expiry = sel.value;
+      }
+      saveRows();
+      renderTable();
+      pushSubscription();
+    });
+
+    bulkRow.addEventListener("click", (e) => {
+      const typeBtn = e.target.closest(".bulk-type-btn");
+      if (typeBtn) {
+        const side = typeBtn.dataset.bulkSide;
+        const nextType = typeBtn.dataset.bulkType;
+        for (const r of rows) {
+          r[side].type = nextType;
+        }
+        saveRows();
+        renderTable();
+        pushSubscription();
+        return;
+      }
+
+      const stepBtn = e.target.closest(".step-btn[data-bulk-shift]");
+      if (stepBtn) {
+        const side = stepBtn.dataset.bulkSide;
+        const delta = Number(stepBtn.dataset.bulkShift);
+        if (!Number.isFinite(delta)) return;
+        let changed = false;
+        for (const r of rows) {
+          const raw = String(r[side].strike ?? "").trim();
+          if (!raw) continue;
+          const num = Number(raw);
+          if (!Number.isFinite(num)) continue;
+          const next = Math.max(0, num + delta);
+          if (String(next) !== raw) {
+            r[side].strike = String(next);
+            changed = true;
+          }
+        }
+        if (changed) {
+          saveRows();
+          renderTable();
+          pushSubscription();
+        }
+      }
+    });
+  }
+
   tabsBar.addEventListener("click", (e) => {
     const btn = e.target.closest(".tab-btn");
     if (!btn) return;
@@ -492,6 +574,7 @@
         `input[data-row="${sel.dataset.row}"][data-side="${sel.dataset.side}"][data-field="strike"]`
       );
       if (strikeInput) strikeInput.setAttribute("list", sel.value ? `strikes-${sel.value}` : "");
+      syncBulkControls();
       updateValues();
       pushSubscription();
     }
@@ -519,6 +602,7 @@
       const wrap = typeBtn.parentElement;
       wrap.querySelectorAll(".type-btn").forEach((b) => b.classList.remove("active"));
       typeBtn.classList.add("active");
+      syncBulkControls();
       updateValues();
       pushSubscription();
       return;

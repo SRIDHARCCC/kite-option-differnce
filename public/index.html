@@ -87,6 +87,41 @@
               <th class="col-diff num">Difference (A − B)</th>
               <th class="col-act"></th>
             </tr>
+            <tr class="bulk-row" id="bulkRow">
+              <th class="col-num"><span class="bulk-tag" title="Changes apply to all rows in the column">ALL</span></th>
+              <th>
+                <div class="bulk-controls">
+                  <select class="opt-select bulk-select" data-bulk-side="a" data-bulk-field="expiry" aria-label="Apply expiry to all Option A rows">
+                    <option value="">Expiry…</option>
+                  </select>
+                  <div class="type-toggle" aria-label="Apply CE or PE to all Option A rows">
+                    <button type="button" class="type-btn ce bulk-type-btn" data-bulk-side="a" data-bulk-type="CE">CE</button>
+                    <button type="button" class="type-btn pe bulk-type-btn" data-bulk-side="a" data-bulk-type="PE">PE</button>
+                  </div>
+                  <div class="strike-step-group" aria-label="Shift Option A strikes by 100">
+                    <button type="button" class="step-btn minus" data-bulk-side="a" data-bulk-shift="-100" title="Subtract 100 from all Option A strikes">−100</button>
+                    <button type="button" class="step-btn plus" data-bulk-side="a" data-bulk-shift="100" title="Add 100 to all Option A strikes">+100</button>
+                  </div>
+                </div>
+              </th>
+              <th>
+                <div class="bulk-controls">
+                  <select class="opt-select bulk-select" data-bulk-side="b" data-bulk-field="expiry" aria-label="Apply expiry to all Option B rows">
+                    <option value="">Expiry…</option>
+                  </select>
+                  <div class="type-toggle" aria-label="Apply CE or PE to all Option B rows">
+                    <button type="button" class="type-btn ce bulk-type-btn" data-bulk-side="b" data-bulk-type="CE">CE</button>
+                    <button type="button" class="type-btn pe bulk-type-btn" data-bulk-side="b" data-bulk-type="PE">PE</button>
+                  </div>
+                  <div class="strike-step-group" aria-label="Shift Option B strikes by 100">
+                    <button type="button" class="step-btn minus" data-bulk-side="b" data-bulk-shift="-100" title="Subtract 100 from all Option B strikes">−100</button>
+                    <button type="button" class="step-btn plus" data-bulk-side="b" data-bulk-shift="100" title="Add 100 to all Option B strikes">+100</button>
+                  </div>
+                </div>
+              </th>
+              <th class="col-diff num"><span class="bulk-hint">Column controls</span></th>
+              <th class="col-act"></th>
+            </tr>
           </thead>
           <tbody id="rowsBody"></tbody>
         </table>
