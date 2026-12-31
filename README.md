@@ -21,7 +21,7 @@ A minimal, zero-dependency local web dashboard for comparing live **NFO NIFTY** 
 There are **no npm packages** to install (`node_modules` is not needed). After copying this entire folder to another Windows PC, do the following:
 
 ### 1. Install Prerequisites
-1. **Node.js** (v18 or newer) — <https://nodejs.org/>
+1. **Node.js** (v22 LTS or newer) — <https://nodejs.org/>
    - Verify in PowerShell:
      ```powershell
      node --version
@@ -60,6 +60,10 @@ Enter your Zerodha **User ID**, **Password**, and **2FA / TOTP** code.
 - **Stop the server:** Close the terminal window running `node server.js` (or press `Ctrl + C`).
 
 ---
+
+## Security Notes
+- This server binds strictly to `127.0.0.1` (loopback only) and has **no user login** — it is intended for single-user local machines only. Do **not** expose it over a LAN, reverse proxy, or public tunnel without adding authentication.
+- Never copy `%APPDATA%\kite\config.json` (your Kite access token) into this folder.
 
 ## Optional Environment Variables
 You only need these if your setup uses non-default locations or ports:

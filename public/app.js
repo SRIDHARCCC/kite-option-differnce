@@ -6,19 +6,142 @@
   const TOP_INDICES = ["NSE:NIFTY 50", "NSE:NIFTY BANK"];
   const TAB_COUNT = 4;
   const CRUDE_TAB_INDEX = 3;
-  const clientId = "tab-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+  const MAX_ROWS_PER_TAB = 200;
+  const ROW_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+  const EXPIRY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const STRIKE_RE = /^\d{1,10}(\.\d{1,4})?$/;
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  const csrfToken = csrfMeta ? csrfMeta.getAttribute("content") || "" : "";
 
-  let optionsMeta = { expiries: [], byExpiry: {} };
-  let crudeOptionsMeta = { expiries: [], byExpiry: {}, future: null };
+  let clientId = "";
+  let optionsMeta = { expiries: [], byExpiry: Object.create(null) };
+  let crudeOptionsMeta = { expiries: [], byExpiry: Object.create(null), future: null };
   let tabState = loadTabState();
   let activeTab = tabState.activeTab;
   let priceMode = normalizePriceMode(tabState.priceMode);
   let rows = tabState.tabs[activeTab];
-  let quotes = {};
-  let prevPrices = {};
+  let quotes = Object.create(null);
+  let prevPrices = Object.create(null);
   let eventSource = null;
   let lastSentSubKey = "";
   let saveFileTimer = null;
+
+  function apiPostHeaders() {
+    return {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+    };
+  }
+
+  function isValidIsoDate(value) {
+    if (typeof value !== "string" || !EXPIRY_RE.test(value)) return false;
+    const [y, m, d] = value.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return (
+      dt.getUTCFullYear() === y &&
+      dt.getUTCMonth() === m - 1 &&
+      dt.getUTCDate() === d
+    );
+  }
+
+  function sanitizeLeg(rawLeg) {
+    if (!rawLeg || typeof rawLeg !== "object" || Array.isArray(rawLeg)) return null;
+    const expiry = typeof rawLeg.expiry === "string" ? rawLeg.expiry.trim() : "";
+    if (expiry && !isValidIsoDate(expiry)) return null;
+
+    let strike = "";
+    if (typeof rawLeg.strike === "number" && Number.isFinite(rawLeg.strike) && rawLeg.strike >= 0) {
+      strike = String(rawLeg.strike);
+    } else if (typeof rawLeg.strike === "string") {
+      strike = rawLeg.strike.trim();
+    }
+    if (strike && !STRIKE_RE.test(strike)) return null;
+
+    const type = rawLeg.type === "CE" || rawLeg.type === "PE" ? rawLeg.type : null;
+    if (!type) return null;
+
+    const leg = { expiry, strike, type };
+    if (rawLeg.priceMode === "ltp" || rawLeg.priceMode === "bid" || rawLeg.priceMode === "ask") {
+      leg.priceMode = rawLeg.priceMode;
+    }
+    return leg;
+  }
+
+  function sanitizeState(rawState) {
+    if (!rawState || typeof rawState !== "object" || Array.isArray(rawState) || !Array.isArray(rawState.tabs)) {
+      return null;
+    }
+    if (rawState.tabs.length < 3 || rawState.tabs.length > TAB_COUNT) return null;
+
+    const seenIds = new Set();
+    const tabs = [];
+    for (const tabRows of rawState.tabs) {
+      if (!Array.isArray(tabRows) || tabRows.length > MAX_ROWS_PER_TAB) return null;
+      const cleanRows = [];
+      for (const r of tabRows) {
+        if (
+          !r ||
+          typeof r !== "object" ||
+          Array.isArray(r) ||
+          typeof r.id !== "string" ||
+          !ROW_ID_RE.test(r.id) ||
+          seenIds.has(r.id)
+        ) {
+          return null;
+        }
+        seenIds.add(r.id);
+        const a = sanitizeLeg(r.a);
+        const b = sanitizeLeg(r.b);
+        if (!a || !b) return null;
+        cleanRows.push({ id: r.id, a, b });
+      }
+      tabs.push(cleanRows);
+    }
+
+    const activeIdx =
+      Number.isInteger(rawState.activeTab) && rawState.activeTab >= 0 && rawState.activeTab < tabs.length
+        ? rawState.activeTab
+        : 0;
+    return {
+      activeTab: activeIdx,
+      priceMode: normalizePriceMode(rawState.priceMode),
+      tabs: ensureFourTabs(tabs),
+    };
+  }
+
+  function toNullProtoMap(obj) {
+    const out = Object.create(null);
+    if (!obj || typeof obj !== "object") return out;
+    for (const [key, val] of Object.entries(obj)) {
+      out[key] = val;
+    }
+    return out;
+  }
+
+  function sanitizeOptionsMeta(rawMeta, includeFuture = false) {
+    const expiries = Array.isArray(rawMeta && rawMeta.expiries)
+      ? rawMeta.expiries.filter((exp) => isValidIsoDate(exp))
+      : [];
+    const byExpiry = Object.create(null);
+    const rawByExpiry = rawMeta && typeof rawMeta.byExpiry === "object" ? rawMeta.byExpiry : null;
+    if (rawByExpiry) {
+      for (const exp of expiries) {
+        if (!hasOwn.call(rawByExpiry, exp)) continue;
+        const entry = rawByExpiry[exp];
+        if (!entry || typeof entry !== "object") continue;
+        byExpiry[exp] = {
+          strikes: Array.isArray(entry.strikes) ? entry.strikes : [],
+          map: toNullProtoMap(entry.map),
+        };
+      }
+    }
+    const clean = { expiries, byExpiry };
+    if (includeFuture) {
+      clean.future = rawMeta && rawMeta.future && typeof rawMeta.future === "object" ? rawMeta.future : null;
+    }
+    return clean;
+  }
 
   const tabsBar = document.getElementById("tabsBar");
   const pageTitle = document.getElementById("pageTitle");
@@ -100,20 +223,29 @@
   function loadTabState() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_TABS));
-      if (saved && Array.isArray(saved.tabs) && saved.tabs.length >= 3) {
-        const tabs = ensureFourTabs(saved.tabs);
-        const idx = Number.isInteger(saved.activeTab) && saved.activeTab >= 0 && saved.activeTab < TAB_COUNT
-          ? saved.activeTab
-          : 0;
-        return { activeTab: idx, priceMode: normalizePriceMode(saved.priceMode), tabs };
-      }
+      const clean = sanitizeState(saved);
+      if (clean) return clean;
     } catch (_) {}
 
-    // Migrate existing rows from v1 into Tab 1
+    // Migrate existing rows from v1 into Tab 1 (validated)
     let tab0 = null;
     try {
       const old = JSON.parse(localStorage.getItem(STORAGE_KEY_V1));
-      if (Array.isArray(old) && old.length > 0) tab0 = old;
+      if (Array.isArray(old) && old.length > 0 && old.length <= MAX_ROWS_PER_TAB) {
+        const seen = new Set();
+        const migrated = [];
+        for (const r of old) {
+          if (!r || typeof r !== "object" || typeof r.id !== "string" || !ROW_ID_RE.test(r.id) || seen.has(r.id)) {
+            continue;
+          }
+          const a = sanitizeLeg(r.a);
+          const b = sanitizeLeg(r.b);
+          if (!a || !b) continue;
+          seen.add(r.id);
+          migrated.push({ id: r.id, a, b });
+        }
+        if (migrated.length > 0) tab0 = migrated;
+      }
     } catch (_) {}
 
     return {
@@ -135,11 +267,14 @@
     clearTimeout(saveFileTimer);
     saveFileTimer = setTimeout(async () => {
       try {
-        await fetch("/api/state", {
+        const res = await fetch("/api/state", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: apiPostHeaders(),
           body: JSON.stringify(tabState),
         });
+        if (res.status === 403) {
+          setStatus("error", "Session reset — reload page");
+        }
       } catch (_) {}
     }, 200);
   }
@@ -155,17 +290,17 @@
   async function loadSavedStateFromFile() {
     try {
       const res = await fetch("/api/state", { cache: "no-store" });
+      if (res.status === 403) {
+        setStatus("error", "Session reset — reload page");
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
-      if (data.exists && data.state && Array.isArray(data.state.tabs) && data.state.tabs.length >= 3) {
-        tabState = data.state;
-        tabState.tabs = ensureFourTabs(tabState.tabs);
-        activeTab =
-          Number.isInteger(tabState.activeTab) && tabState.activeTab >= 0 && tabState.activeTab < TAB_COUNT
-            ? tabState.activeTab
-            : 0;
-        priceMode = normalizePriceMode(tabState.priceMode);
-        tabState.priceMode = priceMode;
+      const clean = data && data.exists ? sanitizeState(data.state) : null;
+      if (clean) {
+        tabState = clean;
+        activeTab = clean.activeTab;
+        priceMode = clean.priceMode;
         rows = tabState.tabs[activeTab];
         localStorage.setItem(STORAGE_KEY_TABS, JSON.stringify(tabState));
         ensureDefaultExpiries();
@@ -232,11 +367,13 @@
   function resolveSymbol(leg, tabIdx = activeTab) {
     if (!leg || !leg.expiry || !leg.strike || !leg.type) return null;
     const meta = getMetaForTab(tabIdx);
+    if (!hasOwn.call(meta.byExpiry, leg.expiry)) return null;
     const entry = meta.byExpiry[leg.expiry];
-    if (!entry) return null;
+    if (!entry || !entry.map) return null;
     const strikeNum = Number(leg.strike);
     if (!Number.isFinite(strikeNum)) return null;
-    return entry.map[`${strikeNum}|${leg.type}`] || null;
+    const key = `${strikeNum}|${leg.type}`;
+    return hasOwn.call(entry.map, key) ? entry.map[key] || null : null;
   }
 
   function getQuotePrice(q, mode) {
@@ -272,7 +409,8 @@
   function buildDatalists() {
     const niftyLists = optionsMeta.expiries
       .map((exp) => {
-        const strikes = optionsMeta.byExpiry[exp].strikes || [];
+        const entry = hasOwn.call(optionsMeta.byExpiry, exp) ? optionsMeta.byExpiry[exp] : null;
+        const strikes = entry && Array.isArray(entry.strikes) ? entry.strikes : [];
         return `<datalist id="strikes-nifty-${escapeHtml(exp)}">${strikes
           .map((s) => `<option value="${escapeHtml(s)}"></option>`)
           .join("")}</datalist>`;
@@ -280,7 +418,8 @@
       .join("");
     const crudeLists = crudeOptionsMeta.expiries
       .map((exp) => {
-        const strikes = crudeOptionsMeta.byExpiry[exp].strikes || [];
+        const entry = hasOwn.call(crudeOptionsMeta.byExpiry, exp) ? crudeOptionsMeta.byExpiry[exp] : null;
+        const strikes = entry && Array.isArray(entry.strikes) ? entry.strikes : [];
         return `<datalist id="strikes-crude-${escapeHtml(exp)}">${strikes
           .map((s) => `<option value="${escapeHtml(s)}"></option>`)
           .join("")}</datalist>`;
@@ -512,7 +651,7 @@
           <span class="diff-pct ${cls}">${pct !== null ? `${fmtSigned(pct)}%` : ""}</span>
         `;
       } else {
-        diffEl.innerHTML = `<span class="diff-val" style="color:var(--subtle)">--</span><span class="diff-pct"></span>`;
+        diffEl.innerHTML = `<span class="diff-val empty">--</span><span class="diff-pct"></span>`;
       }
     }
   }
@@ -533,17 +672,21 @@
   }
 
   async function pushSubscription() {
+    if (!clientId) return;
     const symbols = getActiveSymbols();
     const key = symbols.join(",");
     if (key === lastSentSubKey) return;
     lastSentSubKey = key;
 
     try {
-      await fetch("/api/subscribe", {
+      const res = await fetch("/api/subscribe", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiPostHeaders(),
         body: JSON.stringify({ clientId, symbols }),
       });
+      if (res.status === 403) {
+        setStatus("error", "Session reset — reload page");
+      }
     } catch (_) {}
   }
 
@@ -553,9 +696,10 @@
       eventSource = null;
     }
 
+    clientId = "";
     const symbols = getActiveSymbols();
     lastSentSubKey = symbols.join(",");
-    const url = `/api/stream?clientId=${encodeURIComponent(clientId)}&symbols=${encodeURIComponent(symbols.join(","))}`;
+    const url = `/api/stream?symbols=${encodeURIComponent(symbols.join(","))}`;
     setStatus("", "Connecting WS…");
 
     const es = new EventSource(url);
@@ -564,8 +708,14 @@
     es.addEventListener("snapshot", (ev) => {
       try {
         const data = JSON.parse(ev.data);
-        if (data && data.quotes) {
-          quotes = { ...quotes, ...data.quotes };
+        if (data && typeof data.clientId === "string" && data.clientId) {
+          clientId = data.clientId;
+          pushSubscription();
+        }
+        if (data && data.quotes && typeof data.quotes === "object") {
+          for (const [sym, q] of Object.entries(data.quotes)) {
+            quotes[sym] = q;
+          }
           updateTopIndices();
           updateValues();
         }
@@ -628,6 +778,11 @@
       const niftyData = await niftyRes.json();
       const crudeData = await crudeRes.json();
 
+      if (niftyRes.status === 403 || crudeRes.status === 403) {
+        setStatus("error", "Session reset — reload page");
+        return;
+      }
+
       if (
         niftyRes.status === 401 ||
         niftyData.auth_expired ||
@@ -639,8 +794,8 @@
         return;
       }
 
-      if (niftyRes.ok) optionsMeta = niftyData;
-      if (crudeRes.ok) crudeOptionsMeta = crudeData;
+      if (niftyRes.ok) optionsMeta = sanitizeOptionsMeta(niftyData, false);
+      if (crudeRes.ok) crudeOptionsMeta = sanitizeOptionsMeta(crudeData, true);
 
       buildDatalists();
       ensureDefaultExpiries();
@@ -674,6 +829,9 @@
       const sel = e.target.closest("select[data-bulk-field='expiry']");
       if (!sel || !sel.value) return;
       const side = sel.dataset.bulkSide;
+      if (side !== "a" && side !== "b") return;
+      const meta = getMetaForTab(activeTab);
+      if (!meta.expiries.includes(sel.value)) return;
       for (const r of rows) {
         r[side].expiry = sel.value;
       }
@@ -687,6 +845,7 @@
       if (typeBtn) {
         const side = typeBtn.dataset.bulkSide;
         const nextType = typeBtn.dataset.bulkType;
+        if ((side !== "a" && side !== "b") || (nextType !== "CE" && nextType !== "PE")) return;
         for (const r of rows) {
           r[side].type = nextType;
         }
@@ -699,6 +858,7 @@
       const stepBtn = e.target.closest(".step-btn[data-bulk-shift]");
       if (stepBtn) {
         const side = stepBtn.dataset.bulkSide;
+        if (side !== "a" && side !== "b") return;
         const delta = Number(stepBtn.dataset.bulkShift);
         if (!Number.isFinite(delta)) return;
         let changed = false;
@@ -748,12 +908,16 @@
   rowsBody.addEventListener("change", (e) => {
     const sel = e.target.closest("select[data-field='expiry']");
     if (sel) {
+      const side = sel.dataset.side;
+      if (side !== "a" && side !== "b") return;
+      const meta = getMetaForTab(activeTab);
+      if (sel.value && !meta.expiries.includes(sel.value)) return;
       const row = rows.find((r) => r.id === sel.dataset.row);
       if (!row) return;
-      row[sel.dataset.side].expiry = sel.value;
+      row[side].expiry = sel.value;
       saveRows();
       const strikeInput = rowsBody.querySelector(
-        `input[data-row="${sel.dataset.row}"][data-side="${sel.dataset.side}"][data-field="strike"]`
+        `input[data-row="${CSS.escape(sel.dataset.row)}"][data-side="${CSS.escape(side)}"][data-field="strike"]`
       );
       if (strikeInput) strikeInput.setAttribute("list", getDatalistId(sel.value, activeTab));
       syncBulkControls();
@@ -765,12 +929,14 @@
   rowsBody.addEventListener("input", (e) => {
     const input = e.target.closest("input[data-field='strike']");
     if (!input) return;
+    const side = input.dataset.side;
+    if (side !== "a" && side !== "b") return;
     const row = rows.find((r) => r.id === input.dataset.row);
     if (!row) return;
-    row[input.dataset.side].strike = input.value.trim();
+    row[side].strike = input.value.trim();
     saveRows();
     updateValues();
-    if (resolveSymbol(row[input.dataset.side])) pushSubscription();
+    if (resolveSymbol(row[side])) pushSubscription();
   });
 
   rowsBody.addEventListener("click", (e) => {
@@ -780,7 +946,7 @@
       if (!row) return;
       const side = pmBtn.dataset.side;
       const mode = pmBtn.dataset.pmMode;
-      if (!["ltp", "bid", "ask"].includes(mode)) return;
+      if ((side !== "a" && side !== "b") || !["ltp", "bid", "ask"].includes(mode)) return;
       row[side].priceMode = mode;
       saveRows();
       const wrap = pmBtn.parentElement;
@@ -796,7 +962,9 @@
       const row = rows.find((r) => r.id === typeBtn.dataset.row);
       if (!row) return;
       const side = typeBtn.dataset.side;
-      row[side].type = typeBtn.dataset.type;
+      const nextType = typeBtn.dataset.type;
+      if ((side !== "a" && side !== "b") || (nextType !== "CE" && nextType !== "PE")) return;
+      row[side].type = nextType;
       saveRows();
       const wrap = typeBtn.parentElement;
       wrap.querySelectorAll(".type-btn").forEach((b) => b.classList.remove("active"));
@@ -828,9 +996,21 @@
     try {
       const res = await fetch("/api/open-login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiPostHeaders(),
         body: "{}",
       });
+      if (res.status === 429) {
+        openLoginBtn.textContent = "Wait a few seconds";
+        setTimeout(() => {
+          openLoginBtn.textContent = origText;
+          openLoginBtn.disabled = false;
+        }, 2500);
+        return;
+      }
+      if (res.status === 403) {
+        setStatus("error", "Session reset — reload page");
+        throw new Error("Session expired");
+      }
       if (!res.ok) throw new Error("Failed");
       openLoginBtn.textContent = "Complete login in terminal";
       setTimeout(() => {
@@ -865,15 +1045,31 @@
     logoutBtn.addEventListener("click", async () => {
       logoutBtn.disabled = true;
       logoutBtn.textContent = "Logging out…";
+      let failed = false;
       try {
-        await fetch("/api/logout", {
+        const res = await fetch("/api/logout", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: apiPostHeaders(),
           body: "{}",
         });
+        if (!res.ok) {
+          failed = true;
+          setStatus("error", res.status === 403 ? "Session reset — reload page" : "Logout failed");
+        }
+      } catch (_) {
+        failed = true;
+        setStatus("error", "Logout failed");
       } finally {
-        logoutBtn.textContent = "Logout";
-        logoutBtn.disabled = false;
+        if (failed) {
+          logoutBtn.textContent = "Logout failed";
+          setTimeout(() => {
+            logoutBtn.textContent = "Logout";
+            logoutBtn.disabled = false;
+          }, 2500);
+        } else {
+          logoutBtn.textContent = "Logout";
+          logoutBtn.disabled = false;
+        }
       }
     });
   }

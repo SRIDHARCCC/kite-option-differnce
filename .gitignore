@@ -1,11 +1,15 @@
 # Personal saved option rows
 rows.json
 rows.json.tmp
+rows.json.*.tmp
 
-# Logs & local env
+# Logs, local env & secrets
 *.log
 .env
 .env.*
+config.json
+*.pem
+*.key
 
 # OS files
 Thumbs.db
