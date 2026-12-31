@@ -1,11 +1,11 @@
 # NIFTY Options Diff Desk
 
-A minimal, zero-dependency local web dashboard for comparing live **NFO NIFTY option premiums** (`A − B`) using your installed **Zerodha `kite` CLI** over a shared **WebSocket** stream (`kite stream ticks`).
+A minimal, zero-dependency local web dashboard for comparing live **NFO NIFTY** and **MCX CRUDEOIL** option premiums (`A − B`) using your installed **Zerodha `kite` CLI** over a shared **WebSocket** stream (`kite stream ticks`).
 
 ## Features
-- **Live top bar:** `NIFTY 50` and `BANKNIFTY` streaming in real time
-- **3 independent tabs:** Manage separate watch/spread lists with **Add Row** and **Delete** (saved locally to `rows.json` inside this folder)
-- **NFO NIFTY options only:** Pick **Expiry**, **Strike** (autocomplete from active contracts), and **`CE` / `PE`** in both columns
+- **Live top bar:** `NIFTY 50`, `BANKNIFTY`, and the nearest active **`CRUDEOIL` future** streaming in real time
+- **4 independent tabs:** Tabs 1–3 for **NFO NIFTY options** and **Tab 4 • CRUDEOIL** for **MCX `CRUDEOIL` options** — each with **Add Row** and **Delete** (saved locally to `rows.json` inside this folder)
+- **Expiry, Strike & CE/PE picker:** Autocomplete from active contracts with per-leg or column **`LTP` / `Bid` / `Ask`** price source toggles
 - **Column bulk controls (`ALL`):** Change **Expiry**, switch **`CE` / `PE`**, or shift existing strikes by **`−100` / `+100`** across the entire Option A or Option B column at once (persisted automatically to `rows.json` and `localStorage`)
 - **Live `A − B` difference:** Shows absolute difference and percentage vs. `B`
 - **Shared WebSocket:** Single `kite stream ticks --json` connection pushed to the browser over SSE (no HTTP quote polling rate limits)
@@ -82,7 +82,7 @@ node server.js
 ```text
 .
 ├── server.js            # Zero-dependency Node.js backend + shared Kite WebSocket bridge
-├── rows.json            # Auto-created file storing your saved Tab 1–3 rows
+├── rows.json            # Auto-created file storing your saved Tab 1–4 rows
 ├── start-dashboard.bat  # One-click Windows launcher
 ├── start-dashboard.ps1  # PowerShell launcher
 ├── README.md            # Setup guide
@@ -98,4 +98,4 @@ node server.js
 - **"`kite` is not recognized":** Make sure `kite.exe` is in your system `PATH`, or set `$env:KITE_BIN` to the full path of `kite.exe`.
 - **Dashboard shows `Auth Required`:** Click **Open Login Terminal** (or run `kite auth login`). Live WebSocket ticks resume automatically within ~1 second.
 - **Port `3000` already in use:** Set `$env:PORT = "3005"` before running `node server.js`, then open `http://localhost:3005`.
-- **Saved rows:** Your rows across Tab 1–3 are saved in **`rows.json`** inside this folder, so they survive closing the server, switching browsers, changing ports, and copying the folder to another PC.
+- **Saved rows:** Your rows across Tab 1–4 are saved in **`rows.json`** inside this folder, so they survive closing the server, switching browsers, changing ports, and copying the folder to another PC.
