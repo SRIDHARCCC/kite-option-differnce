@@ -180,6 +180,19 @@
     } catch (_) {}
   }
 
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, (ch) => {
+      switch (ch) {
+        case "&": return "&amp;";
+        case "<": return "&lt;";
+        case ">": return "&gt;";
+        case '"': return "&quot;";
+        case "'": return "&#39;";
+        default: return ch;
+      }
+    });
+  }
+
   function fmt(val) {
     if (!Number.isFinite(val)) return "--";
     return val.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -260,16 +273,16 @@
     const niftyLists = optionsMeta.expiries
       .map((exp) => {
         const strikes = optionsMeta.byExpiry[exp].strikes || [];
-        return `<datalist id="strikes-nifty-${exp}">${strikes
-          .map((s) => `<option value="${s}"></option>`)
+        return `<datalist id="strikes-nifty-${escapeHtml(exp)}">${strikes
+          .map((s) => `<option value="${escapeHtml(s)}"></option>`)
           .join("")}</datalist>`;
       })
       .join("");
     const crudeLists = crudeOptionsMeta.expiries
       .map((exp) => {
         const strikes = crudeOptionsMeta.byExpiry[exp].strikes || [];
-        return `<datalist id="strikes-crude-${exp}">${strikes
-          .map((s) => `<option value="${s}"></option>`)
+        return `<datalist id="strikes-crude-${escapeHtml(exp)}">${strikes
+          .map((s) => `<option value="${escapeHtml(s)}"></option>`)
           .join("")}</datalist>`;
       })
       .join("");
@@ -289,7 +302,7 @@
           ? meta.expiries
               .map(
                 (exp) =>
-                  `<option value="${exp}" ${sharedExp === exp ? "selected" : ""}>${fmtExpiryLabel(exp)}</option>`
+                  `<option value="${escapeHtml(exp)}" ${sharedExp === exp ? "selected" : ""}>${escapeHtml(fmtExpiryLabel(exp))}</option>`
               )
               .join("")
           : `<option value="">Loading…</option>`;
@@ -336,49 +349,51 @@
   }
 
   function buildLegHtml(rowId, side, leg) {
+    const safeRowId = escapeHtml(rowId);
+    const safeSide = escapeHtml(side);
     const meta = getMetaForTab(activeTab);
     const expiryOptions = meta.expiries.length
       ? meta.expiries
           .map(
             (exp) =>
-              `<option value="${exp}" ${leg.expiry === exp ? "selected" : ""}>${fmtExpiryLabel(exp)}</option>`
+              `<option value="${escapeHtml(exp)}" ${leg.expiry === exp ? "selected" : ""}>${escapeHtml(fmtExpiryLabel(exp))}</option>`
           )
           .join("")
       : `<option value="">Loading…</option>`;
 
-    const listId = getDatalistId(leg.expiry, activeTab);
+    const listId = escapeHtml(getDatalistId(leg.expiry, activeTab));
     return `
       <div class="opt-cell">
         <div class="opt-controls">
-          <select class="opt-select" data-row="${rowId}" data-side="${side}" data-field="expiry" aria-label="Expiry">
+          <select class="opt-select" data-row="${safeRowId}" data-side="${safeSide}" data-field="expiry" aria-label="Expiry">
             ${expiryOptions}
           </select>
           <input
             type="number"
             step="50"
             class="opt-strike"
-            data-row="${rowId}"
-            data-side="${side}"
+            data-row="${safeRowId}"
+            data-side="${safeSide}"
             data-field="strike"
             list="${listId}"
-            value="${leg.strike}"
+            value="${escapeHtml(leg.strike)}"
             placeholder="Strike"
             aria-label="Strike"
           />
           <div class="type-toggle">
-            <button type="button" class="type-btn ce ${leg.type === "CE" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-type="CE">CE</button>
-            <button type="button" class="type-btn pe ${leg.type === "PE" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-type="PE">PE</button>
+            <button type="button" class="type-btn ce ${leg.type === "CE" ? "active" : ""}" data-row="${safeRowId}" data-side="${safeSide}" data-type="CE">CE</button>
+            <button type="button" class="type-btn pe ${leg.type === "PE" ? "active" : ""}" data-row="${safeRowId}" data-side="${safeSide}" data-type="PE">PE</button>
           </div>
         </div>
         <div class="opt-price-row">
-          <span class="opt-symbol" id="sym-${rowId}-${side}">Enter strike</span>
+          <span class="opt-symbol" id="sym-${safeRowId}-${safeSide}">Enter strike</span>
           <span class="opt-ltp-wrap">
             <span class="leg-pm-toggle" role="group" aria-label="Price source">
-              <button type="button" class="leg-pm-btn ltp ${getLegMode(leg, side) === "ltp" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-pm-mode="ltp" title="Use Last Traded Price">LTP</button>
-              <button type="button" class="leg-pm-btn bid ${getLegMode(leg, side) === "bid" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-pm-mode="bid" title="Use Top Bid Price">Bid</button>
-              <button type="button" class="leg-pm-btn ask ${getLegMode(leg, side) === "ask" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-pm-mode="ask" title="Use Top Ask Price">Ask</button>
+              <button type="button" class="leg-pm-btn ltp ${getLegMode(leg, side) === "ltp" ? "active" : ""}" data-row="${safeRowId}" data-side="${safeSide}" data-pm-mode="ltp" title="Use Last Traded Price">LTP</button>
+              <button type="button" class="leg-pm-btn bid ${getLegMode(leg, side) === "bid" ? "active" : ""}" data-row="${safeRowId}" data-side="${safeSide}" data-pm-mode="bid" title="Use Top Bid Price">Bid</button>
+              <button type="button" class="leg-pm-btn ask ${getLegMode(leg, side) === "ask" ? "active" : ""}" data-row="${safeRowId}" data-side="${safeSide}" data-pm-mode="ask" title="Use Top Ask Price">Ask</button>
             </span>
-            <span class="opt-ltp" id="ltp-${rowId}-${side}">--</span>
+            <span class="opt-ltp" id="ltp-${safeRowId}-${safeSide}">--</span>
           </span>
         </div>
       </div>
@@ -387,22 +402,23 @@
 
   function renderTable() {
     rowsBody.innerHTML = rows
-      .map(
-        (r, i) => `
-          <tr data-row-id="${r.id}">
+      .map((r, i) => {
+        const safeId = escapeHtml(r.id);
+        return `
+          <tr data-row-id="${safeId}">
             <td class="col-num">${i + 1}</td>
             <td>${buildLegHtml(r.id, "a", r.a)}</td>
             <td>${buildLegHtml(r.id, "b", r.b)}</td>
-            <td class="col-diff num" id="diff-${r.id}">
+            <td class="col-diff num" id="diff-${safeId}">
               <span class="diff-val">--</span>
               <span class="diff-pct"></span>
             </td>
             <td class="col-act">
-              <button type="button" class="del-btn" data-del="${r.id}" title="Delete row">✕</button>
+              <button type="button" class="del-btn" data-del="${safeId}" title="Delete row">✕</button>
             </td>
           </tr>
-        `
-      )
+        `;
+      })
       .join("");
     syncPriceModeControls();
     syncBulkControls();
@@ -810,7 +826,11 @@
     const origText = openLoginBtn.textContent;
     openLoginBtn.textContent = "Opening terminal…";
     try {
-      const res = await fetch("/api/open-login", { method: "POST" });
+      const res = await fetch("/api/open-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
       if (!res.ok) throw new Error("Failed");
       openLoginBtn.textContent = "Complete login in terminal";
       setTimeout(() => {
@@ -846,7 +866,11 @@
       logoutBtn.disabled = true;
       logoutBtn.textContent = "Logging out…";
       try {
-        await fetch("/api/logout", { method: "POST" });
+        await fetch("/api/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
       } finally {
         logoutBtn.textContent = "Logout";
         logoutBtn.disabled = false;

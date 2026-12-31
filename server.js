@@ -1,12 +1,43 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { execFile, spawn } = require("child_process");
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const ROWS_FILE = path.join(__dirname, "rows.json");
 const KITE_BIN = process.env.KITE_BIN || "kite";
+
+const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_SSE_CLIENTS = 20;
+const MAX_SYMBOLS_PER_REQUEST = 100;
+const MAX_ROWS_PER_TAB = 200;
+const MAX_STDERR_BUF_CHARS = 8192;
+
+const ALLOWED_HOSTS = new Set([
+  `localhost:${PORT}`,
+  `127.0.0.1:${PORT}`,
+  `[::1]:${PORT}`,
+]);
+const ALLOWED_ORIGINS = new Set([
+  `http://localhost:${PORT}`,
+  `http://127.0.0.1:${PORT}`,
+  `http://[::1]:${PORT}`,
+]);
+
+const SYMBOL_RE = /^(NSE|BSE|NFO|MCX|CDS|BFO):[A-Z0-9 _&-]{1,40}$/i;
+const ROW_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const EXPIRY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const STRIKE_RE = /^\d+(\.\d+)?$/;
+
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+};
 
 const TOP_INDICES = [
   { symbol: "NSE:NIFTY 50", token: 256265 },
@@ -112,8 +143,32 @@ function isAuthError(message) {
   );
 }
 
+function isValidSymbol(sym) {
+  return typeof sym === "string" && !sym.startsWith("-") && SYMBOL_RE.test(sym);
+}
+
+function isAllowedHost(req) {
+  const host = String(req.headers.host || "").toLowerCase();
+  return ALLOWED_HOSTS.has(host);
+}
+
+function isAllowedOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  return ALLOWED_ORIGINS.has(String(origin).toLowerCase());
+}
+
+function hasJsonContentType(req) {
+  const ct = String(req.headers["content-type"] || "")
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+  return ct === "application/json";
+}
+
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   });
@@ -122,23 +177,37 @@ function sendJson(res, statusCode, payload) {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
-    let raw = "";
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
+
     req.on("data", (chunk) => {
-      raw += chunk;
-      if (raw.length > 1024 * 1024) {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        aborted = true;
+        const err = new Error("Request body too large");
+        err.statusCode = 413;
         req.destroy();
-        reject(new Error("Request body too large"));
+        reject(err);
+        return;
       }
+      chunks.push(chunk);
     });
     req.on("end", () => {
-      if (!raw) return resolve({});
+      if (aborted) return;
+      if (totalBytes === 0) return resolve({});
       try {
-        resolve(JSON.parse(raw));
-      } catch (err) {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch (_) {
+        const err = new Error("Invalid JSON body");
+        err.statusCode = 400;
         reject(err);
       }
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (!aborted) reject(err);
+    });
   });
 }
 
@@ -331,6 +400,9 @@ function syncStream() {
   proc.stderr.setEncoding("utf8");
   proc.stderr.on("data", (chunk) => {
     streamStderrBuf += chunk;
+    if (streamStderrBuf.length > MAX_STDERR_BUF_CHARS) {
+      streamStderrBuf = streamStderrBuf.slice(-MAX_STDERR_BUF_CHARS);
+    }
   });
 
   proc.on("close", (code) => {
@@ -341,11 +413,12 @@ function syncStream() {
     if (sseClients.size === 0) return;
 
     if (isAuthError(streamStderrBuf)) {
+      console.error("Kite stream auth error:", streamStderrBuf.trim());
       lastAuthExpired = true;
       broadcastSse("status", {
         state: "auth_expired",
         auth_expired: true,
-        error: streamStderrBuf.trim(),
+        error: "Session expired or not logged in. Run `kite auth login`.",
       });
       // Retry slowly while waiting for user to run `kite auth login`
       reconnectTimer = setTimeout(() => {
@@ -359,6 +432,9 @@ function syncStream() {
     }
 
     if (code !== 0) {
+      if (streamStderrBuf.trim()) {
+        console.error("Kite stream exited with code", code, streamStderrBuf.trim());
+      }
       broadcastSse("status", { state: "reconnecting", auth_expired: false });
     }
     reconnectTimer = setTimeout(() => {
@@ -373,6 +449,9 @@ function syncStream() {
   proc.on("error", (err) => {
     if (streamProc !== proc) return;
     streamStderrBuf += err.message;
+    if (streamStderrBuf.length > MAX_STDERR_BUF_CHARS) {
+      streamStderrBuf = streamStderrBuf.slice(-MAX_STDERR_BUF_CHARS);
+    }
   });
 
   broadcastSse("status", { state: "live", auth_expired: false, tokens: tokens.length });
@@ -399,12 +478,13 @@ async function handleStatus(res) {
     statusCache = { ts: now, data };
     return sendJson(res, 200, data);
   } catch (err) {
+    console.error("handleStatus error:", err.message);
     const authExpired = isAuthError(err.message);
     return sendJson(res, authExpired ? 401 : 502, {
       ok: false,
       api_ok: false,
       auth_expired: authExpired,
-      error: err.message,
+      error: authExpired ? "Authentication required" : "Failed to query kite status",
     });
   }
 }
@@ -480,9 +560,10 @@ async function handleNiftyOptions(res) {
     const data = await loadNiftyOptions();
     return sendJson(res, 200, data);
   } catch (err) {
+    console.error("handleNiftyOptions error:", err.message);
     const authExpired = isAuthError(err.message);
     return sendJson(res, authExpired ? 401 : 502, {
-      error: err.message,
+      error: authExpired ? "Authentication required" : "Failed to load NIFTY options",
       auth_expired: authExpired,
       expiries: [],
       byExpiry: {},
@@ -593,9 +674,10 @@ async function handleCrudeOptions(res) {
     const data = await loadCrudeOptions();
     return sendJson(res, 200, data);
   } catch (err) {
+    console.error("handleCrudeOptions error:", err.message);
     const authExpired = isAuthError(err.message);
     return sendJson(res, authExpired ? 401 : 502, {
-      error: err.message,
+      error: authExpired ? "Authentication required" : "Failed to load CRUDEOIL options",
       auth_expired: authExpired,
       expiries: [],
       byExpiry: {},
@@ -606,14 +688,24 @@ async function handleCrudeOptions(res) {
 
 async function handleQuotes(res, urlObj) {
   const rawSymbols = urlObj.searchParams.get("symbols") || "";
-  const symbols = [
+  const parsed = [
     ...new Set(
       rawSymbols
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean)
     ),
-  ].slice(0, 100);
+  ];
+
+  if (parsed.some((s) => !isValidSymbol(s))) {
+    return sendJson(res, 400, {
+      error: "Invalid symbol format",
+      quotes: {},
+      server_time: new Date().toISOString(),
+    });
+  }
+
+  const symbols = parsed.slice(0, MAX_SYMBOLS_PER_REQUEST);
 
   if (symbols.length === 0) {
     return sendJson(res, 200, { quotes: {}, server_time: new Date().toISOString() });
@@ -631,9 +723,10 @@ async function handleQuotes(res, urlObj) {
     }
     return sendJson(res, 200, { quotes, server_time: new Date().toISOString() });
   } catch (err) {
+    console.error("handleQuotes error:", err.message);
     const authExpired = isAuthError(err.message);
     return sendJson(res, authExpired ? 401 : 502, {
-      error: err.message,
+      error: authExpired ? "Authentication required" : "Failed to fetch quotes",
       auth_expired: authExpired,
       quotes: {},
       server_time: new Date().toISOString(),
@@ -642,18 +735,28 @@ async function handleQuotes(res, urlObj) {
 }
 
 function handleStream(req, res, urlObj) {
+  if (sseClients.size >= MAX_SSE_CLIENTS) {
+    return sendJson(res, 503, { error: "Too many active stream clients" });
+  }
+
+  const requestedId = (urlObj.searchParams.get("clientId") || "").trim();
+  if (requestedId && (!ROW_ID_RE.test(requestedId) || sseClients.has(requestedId))) {
+    return sendJson(res, 409, { error: "Invalid or duplicate clientId" });
+  }
   const clientId =
-    (urlObj.searchParams.get("clientId") || "").trim() ||
-    `c-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    requestedId || `c-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+
   const rawSymbols = urlObj.searchParams.get("symbols") || "";
   const symbols = new Set(
     rawSymbols
       .split(",")
       .map((s) => s.trim())
-      .filter(Boolean)
+      .filter((s) => isValidSymbol(s))
+      .slice(0, MAX_SYMBOLS_PER_REQUEST)
   );
 
   res.writeHead(200, {
+    ...SECURITY_HEADERS,
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
@@ -696,11 +799,15 @@ async function handleSubscribe(req, res) {
     if (!client) {
       return sendJson(res, 200, { ok: false, reason: "client_not_connected" });
     }
-    client.symbols = new Set(list.map((s) => String(s).trim()).filter(Boolean));
+    const clean = list
+      .map((s) => String(s).trim())
+      .filter((s) => isValidSymbol(s))
+      .slice(0, MAX_SYMBOLS_PER_REQUEST);
+    client.symbols = new Set(clean);
     scheduleStreamSync();
     return sendJson(res, 200, { ok: true, count: computeDesiredTokens().length });
   } catch (err) {
-    return sendJson(res, 400, { ok: false, error: err.message });
+    return sendJson(res, err.statusCode || 400, { ok: false, error: "Invalid subscription request" });
   }
 }
 
@@ -723,7 +830,8 @@ async function handleLogout(res) {
     });
     return sendJson(res, 200, { ok: true });
   } catch (err) {
-    return sendJson(res, 500, { ok: false, error: err.message });
+    console.error("handleLogout error:", err.message);
+    return sendJson(res, 500, { ok: false, error: "Failed to log out" });
   }
 }
 
@@ -731,14 +839,79 @@ async function handleOpenLogin(res) {
   try {
     const child = spawn(
       "cmd.exe",
-      ["/c", "start", "Kite Auth Login", "powershell", "-NoProfile", "-Command", `${KITE_BIN} auth login; if ($LASTEXITCODE -ne 0) { Read-Host 'Press Enter to close' }`],
-      { detached: true, stdio: "ignore", windowsHide: false }
+      [
+        "/c",
+        "start",
+        "Kite Auth Login",
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "& $env:KITE_BIN auth login; if ($LASTEXITCODE -ne 0) { Read-Host 'Press Enter to close' }",
+      ],
+      {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+        env: { ...process.env, KITE_BIN },
+      }
     );
     child.unref();
     return sendJson(res, 200, { ok: true });
   } catch (err) {
-    return sendJson(res, 500, { ok: false, error: err.message });
+    console.error("handleOpenLogin error:", err.message);
+    return sendJson(res, 500, { ok: false, error: "Failed to open login terminal" });
   }
+}
+
+function sanitizeLeg(rawLeg) {
+  if (!rawLeg || typeof rawLeg !== "object") return null;
+  const expiry = typeof rawLeg.expiry === "string" ? rawLeg.expiry.trim() : "";
+  if (expiry && !EXPIRY_RE.test(expiry)) return null;
+
+  let strike = "";
+  if (typeof rawLeg.strike === "number" && Number.isFinite(rawLeg.strike) && rawLeg.strike >= 0) {
+    strike = String(rawLeg.strike);
+  } else if (typeof rawLeg.strike === "string") {
+    strike = rawLeg.strike.trim();
+  }
+  if (strike && !STRIKE_RE.test(strike)) return null;
+
+  const type = rawLeg.type === "CE" || rawLeg.type === "PE" ? rawLeg.type : null;
+  if (!type) return null;
+
+  const leg = { expiry, strike, type };
+  if (rawLeg.priceMode === "ltp" || rawLeg.priceMode === "bid" || rawLeg.priceMode === "ask") {
+    leg.priceMode = rawLeg.priceMode;
+  }
+  return leg;
+}
+
+function sanitizeState(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tabs)) return null;
+  if (body.tabs.length < 3 || body.tabs.length > 4) return null;
+
+  const tabs = [];
+  for (const tabRows of body.tabs) {
+    if (!Array.isArray(tabRows) || tabRows.length > MAX_ROWS_PER_TAB) return null;
+    const cleanRows = [];
+    for (const r of tabRows) {
+      if (!r || typeof r !== "object" || typeof r.id !== "string" || !ROW_ID_RE.test(r.id)) {
+        return null;
+      }
+      const a = sanitizeLeg(r.a);
+      const b = sanitizeLeg(r.b);
+      if (!a || !b) return null;
+      cleanRows.push({ id: r.id, a, b });
+    }
+    tabs.push(cleanRows);
+  }
+
+  const activeTab =
+    Number.isInteger(body.activeTab) && body.activeTab >= 0 && body.activeTab < tabs.length
+      ? body.activeTab
+      : 0;
+  const priceMode = normalizePriceMode(body.priceMode);
+  return { activeTab, priceMode, tabs };
 }
 
 async function handleGetState(res) {
@@ -746,14 +919,16 @@ async function handleGetState(res) {
     if (!fs.existsSync(ROWS_FILE)) {
       return sendJson(res, 200, { exists: false, state: null });
     }
-    const raw = fs.readFileSync(ROWS_FILE, "utf8");
+    const raw = await fs.promises.readFile(ROWS_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.tabs) || parsed.tabs.length < 3 || parsed.tabs.length > 4) {
+    const clean = sanitizeState(parsed);
+    if (!clean) {
       return sendJson(res, 200, { exists: false, state: null });
     }
-    return sendJson(res, 200, { exists: true, state: parsed });
+    return sendJson(res, 200, { exists: true, state: clean });
   } catch (err) {
-    return sendJson(res, 200, { exists: false, state: null, error: err.message });
+    console.error("handleGetState error:", err.message);
+    return sendJson(res, 200, { exists: false, state: null, error: "Failed to load saved state" });
   }
 }
 
@@ -767,43 +942,62 @@ function normalizePriceMode(raw) {
 async function handleSaveState(req, res) {
   try {
     const body = await readJsonBody(req);
-    if (!body || !Array.isArray(body.tabs) || body.tabs.length < 3 || body.tabs.length > 4) {
+    const clean = sanitizeState(body);
+    if (!clean) {
       return sendJson(res, 400, { ok: false, error: "Invalid state format" });
     }
-    const activeTab =
-      Number.isInteger(body.activeTab) && body.activeTab >= 0 && body.activeTab < body.tabs.length
-        ? body.activeTab
-        : 0;
-    const priceMode = normalizePriceMode(body.priceMode);
-    const payload = JSON.stringify({ activeTab, priceMode, tabs: body.tabs }, null, 2);
-    const tmpFile = ROWS_FILE + ".tmp";
-    fs.writeFileSync(tmpFile, payload, "utf8");
-    fs.renameSync(tmpFile, ROWS_FILE);
+    const payload = JSON.stringify(clean, null, 2);
+    const tmpFile = `${ROWS_FILE}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await fs.promises.writeFile(tmpFile, payload, "utf8");
+      await fs.promises.rename(tmpFile, ROWS_FILE);
+    } catch (writeErr) {
+      await fs.promises.unlink(tmpFile).catch(() => {});
+      throw writeErr;
+    }
     return sendJson(res, 200, { ok: true });
   } catch (err) {
-    return sendJson(res, 500, { ok: false, error: err.message });
+    console.error("handleSaveState error:", err.message);
+    const status = err.statusCode || 500;
+    return sendJson(res, status, {
+      ok: false,
+      error: status === 413 ? "Request body too large" : status === 400 ? "Invalid JSON body" : "Failed to save state",
+    });
   }
 }
 
 function serveStatic(res, urlObj) {
-  let reqPath = decodeURIComponent(urlObj.pathname);
+  let reqPath;
+  try {
+    reqPath = decodeURIComponent(urlObj.pathname);
+  } catch (_) {
+    res.writeHead(400, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Bad Request");
+  }
+  if (reqPath.includes("\0")) {
+    res.writeHead(400, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Bad Request");
+  }
   if (reqPath === "/") reqPath = "/index.html";
 
-  const resolved = path.normalize(path.join(PUBLIC_DIR, reqPath));
-  if (!resolved.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+  const resolved = path.resolve(PUBLIC_DIR, "." + path.posix.normalize("/" + reqPath));
+  const rel = path.relative(PUBLIC_DIR, resolved);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    res.writeHead(403, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
     return res.end("Forbidden");
   }
 
   fs.readFile(resolved, (err, data) => {
     if (err) {
       res.writeHead(err.code === "ENOENT" ? 404 : 500, {
+        ...SECURITY_HEADERS,
         "Content-Type": "text/plain; charset=utf-8",
       });
       return res.end(err.code === "ENOENT" ? "Not Found" : "Internal Server Error");
     }
     const ext = path.extname(resolved).toLowerCase();
     res.writeHead(200, {
+      ...SECURITY_HEADERS,
       "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
       "Cache-Control": [".html", ".js", ".css"].includes(ext) ? "no-cache" : "public, max-age=300",
     });
@@ -813,7 +1007,18 @@ function serveStatic(res, urlObj) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    const urlObj = new URL(req.url, `http://${req.headers.host || `localhost:${PORT}`}`);
+    if (!isAllowedHost(req)) {
+      return sendJson(res, 403, { error: "Forbidden host" });
+    }
+    const urlObj = new URL(req.url, `http://127.0.0.1:${PORT}`);
+    if (req.method === "POST") {
+      if (!isAllowedOrigin(req)) {
+        return sendJson(res, 403, { error: "Forbidden origin" });
+      }
+      if (!hasJsonContentType(req)) {
+        return sendJson(res, 415, { error: "Content-Type must be application/json" });
+      }
+    }
     if (req.method === "GET" && urlObj.pathname === "/api/status") {
       return await handleStatus(res);
     }
@@ -846,7 +1051,8 @@ const server = http.createServer(async (req, res) => {
     }
     return serveStatic(res, urlObj);
   } catch (err) {
-    return sendJson(res, 500, { error: err.message });
+    console.error("Unhandled request error:", err.message);
+    return sendJson(res, 500, { error: "Internal server error" });
   }
 });
 
