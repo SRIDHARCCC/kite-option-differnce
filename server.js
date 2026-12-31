@@ -34,6 +34,9 @@ const KITE_CONFIG_PATH =
 let statusCache = { ts: 0, data: null };
 let optionsCache = { ts: 0, data: null };
 let optionsInflight = null;
+let crudeOptionsCache = { ts: 0, data: null };
+let crudeOptionsInflight = null;
+let crudeFutureToken = null;
 let lastConfigSig = "";
 
 // Checks only whether an access token is currently saved (never logs/exposes it)
@@ -148,12 +151,17 @@ function normalizeRestQuote(symbol, raw) {
   const change =
     rawNetChange !== 0 ? rawNetChange : closePrice > 0 ? lastPrice - closePrice : 0;
   const changePct = closePrice > 0 ? (change / closePrice) * 100 : 0;
+  const depth = raw.depth || null;
+  const bidRaw = depth && Array.isArray(depth.buy) && depth.buy[0] ? Number(depth.buy[0].price) : NaN;
+  const askRaw = depth && Array.isArray(depth.sell) && depth.sell[0] ? Number(depth.sell[0].price) : NaN;
 
   return {
     symbol,
     tradingsymbol: raw.tradingsymbol || symbol.split(":")[1] || symbol,
     instrument_token: raw.instrument_token ?? null,
     last_price: lastPrice,
+    bid: Number.isFinite(bidRaw) && bidRaw > 0 ? bidRaw : null,
+    ask: Number.isFinite(askRaw) && askRaw > 0 ? askRaw : null,
     change: Number(change.toFixed(2)),
     change_pct: Number(changePct.toFixed(2)),
     timestamp: raw.timestamp || raw.last_trade_time || "",
@@ -171,12 +179,18 @@ function normalizeWsTick(tick) {
   const closePrice = Number(tick.close ?? (prev ? prev.close : 0));
   const change = closePrice > 0 ? lastPrice - closePrice : 0;
   const changePct = closePrice > 0 ? (change / closePrice) * 100 : 0;
+  const hasDepth = tick.depth !== undefined;
+  const depth = hasDepth ? tick.depth : null;
+  const bidRaw = depth && Array.isArray(depth.buy) && depth.buy[0] ? Number(depth.buy[0].price) : NaN;
+  const askRaw = depth && Array.isArray(depth.sell) && depth.sell[0] ? Number(depth.sell[0].price) : NaN;
 
   const normalized = {
     symbol,
     tradingsymbol: symbol.split(":")[1] || symbol,
     instrument_token: token,
     last_price: lastPrice,
+    bid: hasDepth ? (Number.isFinite(bidRaw) && bidRaw > 0 ? bidRaw : null) : prev ? prev.bid ?? null : null,
+    ask: hasDepth ? (Number.isFinite(askRaw) && askRaw > 0 ? askRaw : null) : prev ? prev.ask ?? null : null,
     close: closePrice,
     change: Number(change.toFixed(2)),
     change_pct: Number(changePct.toFixed(2)),
@@ -200,6 +214,7 @@ function broadcastSse(event, data) {
 
 function computeDesiredTokens() {
   const tokens = new Set(TOP_INDICES.map((i) => i.token));
+  if (crudeFutureToken) tokens.add(crudeFutureToken);
   for (const client of sseClients.values()) {
     for (const sym of client.symbols) {
       const tok = symbolToToken.get(sym);
@@ -270,7 +285,7 @@ function syncStream() {
     "--tokens",
     tokens.join(","),
     "--mode",
-    "quote",
+    "full",
     "--limit",
     "0",
     "--timeout-seconds",
@@ -475,6 +490,120 @@ async function handleNiftyOptions(res) {
   }
 }
 
+async function loadCrudeOptions() {
+  const now = Date.now();
+  if (crudeOptionsCache.data && now - crudeOptionsCache.ts < OPTIONS_CACHE_TTL_MS) {
+    return crudeOptionsCache.data;
+  }
+  if (crudeOptionsInflight) return crudeOptionsInflight;
+
+  crudeOptionsInflight = (async () => {
+    try {
+      const result = await runKite(
+        ["market", "search", "CRUDEOIL", "--exchange", "MCX", "--limit", "0", "--json"],
+        20000
+      );
+      const allMatches = result.matches || [];
+
+      // Find nearest active standard CRUDEOIL future (exclude CRUDEOILM mini)
+      const futures = allMatches
+        .filter(
+          (m) =>
+            m.name === "CRUDEOIL" &&
+            m.segment === "MCX-FUT" &&
+            m.instrument_type === "FUT" &&
+            m.expiry
+        )
+        .sort((a, b) => a.expiry.localeCompare(b.expiry));
+
+      let future = null;
+      if (futures.length > 0) {
+        const f = futures[0];
+        const fSym = `${f.exchange}:${f.tradingsymbol}`;
+        const fTok = Number(f.instrument_token);
+        if (Number.isFinite(fTok) && fTok > 0) {
+          crudeFutureToken = fTok;
+          symbolToToken.set(fSym, fTok);
+          tokenToSymbol.set(fTok, fSym);
+          future = {
+            symbol: fSym,
+            tradingsymbol: f.tradingsymbol,
+            expiry: f.expiry,
+            instrument_token: fTok,
+          };
+        }
+      }
+
+      // Standard CRUDEOIL MCX options (CE / PE)
+      const optMatches = allMatches.filter(
+        (m) =>
+          m.name === "CRUDEOIL" &&
+          m.segment === "MCX-OPT" &&
+          (m.instrument_type === "CE" || m.instrument_type === "PE") &&
+          m.expiry
+      );
+
+      const byExpiryMap = new Map();
+      for (const m of optMatches) {
+        const sym = `${m.exchange}:${m.tradingsymbol}`;
+        const tok = Number(m.instrument_token);
+        if (Number.isFinite(tok) && tok > 0) {
+          symbolToToken.set(sym, tok);
+          tokenToSymbol.set(tok, sym);
+        }
+
+        if (!byExpiryMap.has(m.expiry)) {
+          byExpiryMap.set(m.expiry, { strikesSet: new Set(), map: {} });
+        }
+        const entry = byExpiryMap.get(m.expiry);
+        const strikeKey = Number(m.strike);
+        entry.strikesSet.add(strikeKey);
+        entry.map[`${strikeKey}|${m.instrument_type}`] = sym;
+      }
+
+      const expiries = [...byExpiryMap.keys()].sort();
+      const byExpiry = {};
+      for (const exp of expiries) {
+        const entry = byExpiryMap.get(exp);
+        byExpiry[exp] = {
+          strikes: [...entry.strikesSet].sort((a, b) => a - b),
+          map: entry.map,
+        };
+      }
+
+      const data = {
+        expiries,
+        byExpiry,
+        future,
+        total_contracts: optMatches.length,
+      };
+      crudeOptionsCache = { ts: Date.now(), data };
+      if (sseClients.size > 0) scheduleStreamSync();
+      return data;
+    } finally {
+      crudeOptionsInflight = null;
+    }
+  })();
+
+  return crudeOptionsInflight;
+}
+
+async function handleCrudeOptions(res) {
+  try {
+    const data = await loadCrudeOptions();
+    return sendJson(res, 200, data);
+  } catch (err) {
+    const authExpired = isAuthError(err.message);
+    return sendJson(res, authExpired ? 401 : 502, {
+      error: err.message,
+      auth_expired: authExpired,
+      expiries: [],
+      byExpiry: {},
+      future: null,
+    });
+  }
+}
+
 async function handleQuotes(res, urlObj) {
   const rawSymbols = urlObj.searchParams.get("symbols") || "";
   const symbols = [
@@ -619,7 +748,7 @@ async function handleGetState(res) {
     }
     const raw = fs.readFileSync(ROWS_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.tabs) || parsed.tabs.length !== 3) {
+    if (!parsed || !Array.isArray(parsed.tabs) || parsed.tabs.length < 3 || parsed.tabs.length > 4) {
       return sendJson(res, 200, { exists: false, state: null });
     }
     return sendJson(res, 200, { exists: true, state: parsed });
@@ -628,17 +757,25 @@ async function handleGetState(res) {
   }
 }
 
+function normalizePriceMode(raw) {
+  const valid = new Set(["ltp", "bid", "ask"]);
+  const a = raw && typeof raw.a === "string" && valid.has(raw.a) ? raw.a : "ltp";
+  const b = raw && typeof raw.b === "string" && valid.has(raw.b) ? raw.b : "ltp";
+  return { a, b };
+}
+
 async function handleSaveState(req, res) {
   try {
     const body = await readJsonBody(req);
-    if (!body || !Array.isArray(body.tabs) || body.tabs.length !== 3) {
+    if (!body || !Array.isArray(body.tabs) || body.tabs.length < 3 || body.tabs.length > 4) {
       return sendJson(res, 400, { ok: false, error: "Invalid state format" });
     }
     const activeTab =
-      Number.isInteger(body.activeTab) && body.activeTab >= 0 && body.activeTab < 3
+      Number.isInteger(body.activeTab) && body.activeTab >= 0 && body.activeTab < body.tabs.length
         ? body.activeTab
         : 0;
-    const payload = JSON.stringify({ activeTab, tabs: body.tabs }, null, 2);
+    const priceMode = normalizePriceMode(body.priceMode);
+    const payload = JSON.stringify({ activeTab, priceMode, tabs: body.tabs }, null, 2);
     const tmpFile = ROWS_FILE + ".tmp";
     fs.writeFileSync(tmpFile, payload, "utf8");
     fs.renameSync(tmpFile, ROWS_FILE);
@@ -668,7 +805,7 @@ function serveStatic(res, urlObj) {
     const ext = path.extname(resolved).toLowerCase();
     res.writeHead(200, {
       "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-      "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=300",
+      "Cache-Control": [".html", ".js", ".css"].includes(ext) ? "no-cache" : "public, max-age=300",
     });
     res.end(data);
   });
@@ -682,6 +819,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && urlObj.pathname === "/api/nifty-options") {
       return await handleNiftyOptions(res);
+    }
+    if (req.method === "GET" && urlObj.pathname === "/api/crude-options") {
+      return await handleCrudeOptions(res);
     }
     if (req.method === "GET" && urlObj.pathname === "/api/quotes") {
       return await handleQuotes(res, urlObj);

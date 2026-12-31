@@ -4,11 +4,15 @@
   const STORAGE_KEY_V1 = "kite_nifty_opts_minimal_v1";
   const STORAGE_KEY_TABS = "kite_nifty_opts_tabs_v2";
   const TOP_INDICES = ["NSE:NIFTY 50", "NSE:NIFTY BANK"];
+  const TAB_COUNT = 4;
+  const CRUDE_TAB_INDEX = 3;
   const clientId = "tab-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
 
   let optionsMeta = { expiries: [], byExpiry: {} };
+  let crudeOptionsMeta = { expiries: [], byExpiry: {}, future: null };
   let tabState = loadTabState();
   let activeTab = tabState.activeTab;
+  let priceMode = normalizePriceMode(tabState.priceMode);
   let rows = tabState.tabs[activeTab];
   let quotes = {};
   let prevPrices = {};
@@ -17,6 +21,9 @@
   let saveFileTimer = null;
 
   const tabsBar = document.getElementById("tabsBar");
+  const pageTitle = document.getElementById("pageTitle");
+  const pageSubtitle = document.getElementById("pageSubtitle");
+  const optThead = document.querySelector(".opt-table thead");
   const bulkRow = document.getElementById("bulkRow");
   const rowsBody = document.getElementById("rowsBody");
   const datalistsHost = document.getElementById("datalistsHost");
@@ -36,6 +43,27 @@
   const idxBankWrap = document.getElementById("idxBankWrap");
   const idxBankPrice = document.getElementById("idxBankPrice");
   const idxBankChange = document.getElementById("idxBankChange");
+  const idxCrudeWrap = document.getElementById("idxCrudeWrap");
+  const idxCrudeLabel = document.getElementById("idxCrudeLabel");
+  const idxCrudePrice = document.getElementById("idxCrudePrice");
+  const idxCrudeChange = document.getElementById("idxCrudeChange");
+
+  function isCrudeTab(tabIdx = activeTab) {
+    return tabIdx === CRUDE_TAB_INDEX;
+  }
+
+  function getMetaForTab(tabIdx = activeTab) {
+    return isCrudeTab(tabIdx) ? crudeOptionsMeta : optionsMeta;
+  }
+
+  function getCrudeFutureSymbol() {
+    return crudeOptionsMeta.future && crudeOptionsMeta.future.symbol ? crudeOptionsMeta.future.symbol : "";
+  }
+
+  function getDatalistId(exp, tabIdx = activeTab) {
+    if (!exp) return "";
+    return isCrudeTab(tabIdx) ? `strikes-crude-${exp}` : `strikes-nifty-${exp}`;
+  }
 
   function uid() {
     return "r-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
@@ -45,21 +73,39 @@
     return { expiry, strike, type };
   }
 
-  function defaultRows() {
-    const exp = (optionsMeta && optionsMeta.expiries && optionsMeta.expiries[0]) || "";
+  function defaultRows(tabIdx = activeTab) {
+    const meta = getMetaForTab(tabIdx);
+    const exp = (meta && meta.expiries && meta.expiries[0]) || "";
     return [
       { id: uid(), a: makeLeg(exp, "", "CE"), b: makeLeg(exp, "", "PE") },
     ];
   }
 
+  function ensureFourTabs(tabs) {
+    const out = Array.isArray(tabs) ? tabs.slice(0, TAB_COUNT) : [];
+    while (out.length < TAB_COUNT) {
+      out.push([{ id: uid(), a: makeLeg("", "", "CE"), b: makeLeg("", "", "PE") }]);
+    }
+    return out;
+  }
+
+  function normalizePriceMode(raw) {
+    const valid = new Set(["ltp", "bid", "ask"]);
+    return {
+      a: raw && typeof raw.a === "string" && valid.has(raw.a) ? raw.a : "ltp",
+      b: raw && typeof raw.b === "string" && valid.has(raw.b) ? raw.b : "ltp",
+    };
+  }
+
   function loadTabState() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_TABS));
-      if (saved && Array.isArray(saved.tabs) && saved.tabs.length === 3) {
-        const idx = Number.isInteger(saved.activeTab) && saved.activeTab >= 0 && saved.activeTab < 3
+      if (saved && Array.isArray(saved.tabs) && saved.tabs.length >= 3) {
+        const tabs = ensureFourTabs(saved.tabs);
+        const idx = Number.isInteger(saved.activeTab) && saved.activeTab >= 0 && saved.activeTab < TAB_COUNT
           ? saved.activeTab
           : 0;
-        return { activeTab: idx, tabs: saved.tabs };
+        return { activeTab: idx, priceMode: normalizePriceMode(saved.priceMode), tabs };
       }
     } catch (_) {}
 
@@ -72,11 +118,13 @@
 
     return {
       activeTab: 0,
+      priceMode: { a: "ltp", b: "ltp" },
       tabs: [
         tab0 || [
           { id: uid(), a: makeLeg("", "", "CE"), b: makeLeg("", "", "PE") },
           { id: uid(), a: makeLeg("", "", "CE"), b: makeLeg("", "", "CE") },
         ],
+        [{ id: uid(), a: makeLeg("", "", "CE"), b: makeLeg("", "", "PE") }],
         [{ id: uid(), a: makeLeg("", "", "CE"), b: makeLeg("", "", "PE") }],
         [{ id: uid(), a: makeLeg("", "", "CE"), b: makeLeg("", "", "PE") }],
       ],
@@ -98,6 +146,7 @@
 
   function saveRows() {
     tabState.activeTab = activeTab;
+    tabState.priceMode = priceMode;
     tabState.tabs[activeTab] = rows;
     localStorage.setItem(STORAGE_KEY_TABS, JSON.stringify(tabState));
     persistStateToFile();
@@ -108,16 +157,20 @@
       const res = await fetch("/api/state", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.exists && data.state && Array.isArray(data.state.tabs) && data.state.tabs.length === 3) {
+      if (data.exists && data.state && Array.isArray(data.state.tabs) && data.state.tabs.length >= 3) {
         tabState = data.state;
+        tabState.tabs = ensureFourTabs(tabState.tabs);
         activeTab =
-          Number.isInteger(tabState.activeTab) && tabState.activeTab >= 0 && tabState.activeTab < 3
+          Number.isInteger(tabState.activeTab) && tabState.activeTab >= 0 && tabState.activeTab < TAB_COUNT
             ? tabState.activeTab
             : 0;
+        priceMode = normalizePriceMode(tabState.priceMode);
+        tabState.priceMode = priceMode;
         rows = tabState.tabs[activeTab];
         localStorage.setItem(STORAGE_KEY_TABS, JSON.stringify(tabState));
         ensureDefaultExpiries();
         updateTabButtons();
+        syncPriceModeControls();
         renderTable();
         pushSubscription();
       } else {
@@ -163,42 +216,77 @@
     el.classList.add(next > prev ? "flash-up" : "flash-down");
   }
 
-  function resolveSymbol(leg) {
+  function resolveSymbol(leg, tabIdx = activeTab) {
     if (!leg || !leg.expiry || !leg.strike || !leg.type) return null;
-    const entry = optionsMeta.byExpiry[leg.expiry];
+    const meta = getMetaForTab(tabIdx);
+    const entry = meta.byExpiry[leg.expiry];
     if (!entry) return null;
     const strikeNum = Number(leg.strike);
     if (!Number.isFinite(strikeNum)) return null;
     return entry.map[`${strikeNum}|${leg.type}`] || null;
   }
 
-  function getLegPrice(leg) {
+  function getQuotePrice(q, mode) {
+    if (!q) return null;
+    if (mode === "bid") return Number.isFinite(q.bid) && q.bid > 0 ? q.bid : null;
+    if (mode === "ask") return Number.isFinite(q.ask) && q.ask > 0 ? q.ask : null;
+    return Number.isFinite(q.last_price) ? q.last_price : null;
+  }
+
+  function getLegMode(leg, side) {
+    const m = leg && typeof leg.priceMode === "string" ? leg.priceMode : "";
+    if (m === "ltp" || m === "bid" || m === "ask") return m;
+    return priceMode[side];
+  }
+
+  function getLegPrice(leg, side) {
     const sym = resolveSymbol(leg);
     if (!sym || !quotes[sym]) return null;
-    return quotes[sym].last_price;
+    return getQuotePrice(quotes[sym], getLegMode(leg, side));
+  }
+
+  function syncPriceModeControls() {
+    if (!optThead) return;
+    for (const side of ["a", "b"]) {
+      const modes = [...new Set(rows.map((r) => getLegMode(r[side], side)))];
+      const sharedMode = modes.length === 1 ? modes[0] : "";
+      optThead.querySelectorAll(`.pm-btn[data-pm-side="${side}"]`).forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.pmMode === sharedMode);
+      });
+    }
   }
 
   function buildDatalists() {
-    datalistsHost.innerHTML = optionsMeta.expiries
+    const niftyLists = optionsMeta.expiries
       .map((exp) => {
         const strikes = optionsMeta.byExpiry[exp].strikes || [];
-        return `<datalist id="strikes-${exp}">${strikes
+        return `<datalist id="strikes-nifty-${exp}">${strikes
           .map((s) => `<option value="${s}"></option>`)
           .join("")}</datalist>`;
       })
       .join("");
+    const crudeLists = crudeOptionsMeta.expiries
+      .map((exp) => {
+        const strikes = crudeOptionsMeta.byExpiry[exp].strikes || [];
+        return `<datalist id="strikes-crude-${exp}">${strikes
+          .map((s) => `<option value="${s}"></option>`)
+          .join("")}</datalist>`;
+      })
+      .join("");
+    datalistsHost.innerHTML = niftyLists + crudeLists;
   }
 
   function syncBulkControls() {
     if (!bulkRow) return;
+    const meta = getMetaForTab(activeTab);
     for (const side of ["a", "b"]) {
       const sel = bulkRow.querySelector(`select[data-bulk-side="${side}"][data-bulk-field="expiry"]`);
       if (sel) {
         const expValues = [...new Set(rows.map((r) => r[side].expiry).filter(Boolean))];
         const sharedExp = expValues.length === 1 && rows.every((r) => r[side].expiry === expValues[0]) ? expValues[0] : "";
         const mixedOpt = expValues.length > 1 ? `<option value="" selected disabled>Mixed expiries</option>` : "";
-        const expOpts = optionsMeta.expiries.length
-          ? optionsMeta.expiries
+        const expOpts = meta.expiries.length
+          ? meta.expiries
               .map(
                 (exp) =>
                   `<option value="${exp}" ${sharedExp === exp ? "selected" : ""}>${fmtExpiryLabel(exp)}</option>`
@@ -217,15 +305,16 @@
   }
 
   function ensureDefaultExpiries() {
-    const firstExp = optionsMeta.expiries[0] || "";
-    if (!firstExp) return;
     let changed = false;
-    for (const tabRows of tabState.tabs) {
+    tabState.tabs.forEach((tabRows, tabIdx) => {
+      const meta = getMetaForTab(tabIdx);
+      const firstExp = meta.expiries[0] || "";
+      if (!firstExp) return;
       for (const r of tabRows) {
         if (!r.a.expiry) { r.a.expiry = firstExp; changed = true; }
         if (!r.b.expiry) { r.b.expiry = firstExp; changed = true; }
       }
-    }
+    });
     if (changed) saveRows();
   }
 
@@ -235,11 +324,21 @@
       btn.classList.toggle("active", isAct);
       btn.setAttribute("aria-selected", String(isAct));
     });
+    if (pageTitle && pageSubtitle) {
+      if (isCrudeTab()) {
+        pageTitle.textContent = "MCX CRUDEOIL Options Difference";
+        pageSubtitle.textContent = "Pick CRUDEOIL Expiry, Strike, and CE / PE in both columns to see the live difference (A − B).";
+      } else {
+        pageTitle.textContent = "NFO NIFTY Options Difference";
+        pageSubtitle.textContent = "Pick Expiry, Strike, and CE / PE in both columns to see the live difference (A − B).";
+      }
+    }
   }
 
   function buildLegHtml(rowId, side, leg) {
-    const expiryOptions = optionsMeta.expiries.length
-      ? optionsMeta.expiries
+    const meta = getMetaForTab(activeTab);
+    const expiryOptions = meta.expiries.length
+      ? meta.expiries
           .map(
             (exp) =>
               `<option value="${exp}" ${leg.expiry === exp ? "selected" : ""}>${fmtExpiryLabel(exp)}</option>`
@@ -247,7 +346,7 @@
           .join("")
       : `<option value="">Loading…</option>`;
 
-    const listId = leg.expiry ? `strikes-${leg.expiry}` : "";
+    const listId = getDatalistId(leg.expiry, activeTab);
     return `
       <div class="opt-cell">
         <div class="opt-controls">
@@ -273,7 +372,14 @@
         </div>
         <div class="opt-price-row">
           <span class="opt-symbol" id="sym-${rowId}-${side}">Enter strike</span>
-          <span class="opt-ltp" id="ltp-${rowId}-${side}">--</span>
+          <span class="opt-ltp-wrap">
+            <span class="leg-pm-toggle" role="group" aria-label="Price source">
+              <button type="button" class="leg-pm-btn ltp ${getLegMode(leg, side) === "ltp" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-pm-mode="ltp" title="Use Last Traded Price">LTP</button>
+              <button type="button" class="leg-pm-btn bid ${getLegMode(leg, side) === "bid" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-pm-mode="bid" title="Use Top Bid Price">Bid</button>
+              <button type="button" class="leg-pm-btn ask ${getLegMode(leg, side) === "ask" ? "active" : ""}" data-row="${rowId}" data-side="${side}" data-pm-mode="ask" title="Use Top Ask Price">Ask</button>
+            </span>
+            <span class="opt-ltp" id="ltp-${rowId}-${side}">--</span>
+          </span>
         </div>
       </div>
     `;
@@ -298,6 +404,7 @@
         `
       )
       .join("");
+    syncPriceModeControls();
     syncBulkControls();
     updateValues();
   }
@@ -321,12 +428,26 @@
       idxBankChange.className = `index-change ${cls}`;
       flash(idxBankWrap, bank.last_price, prevPrices["NSE:NIFTY BANK"]);
     }
+    const crudeSym = getCrudeFutureSymbol();
+    if (crudeSym && idxCrudeLabel && idxCrudePrice && idxCrudeChange) {
+      idxCrudeLabel.textContent = crudeOptionsMeta.future.tradingsymbol || "CRUDEOIL";
+      const crude = quotes[crudeSym];
+      if (crude) {
+        const cls = crude.change >= 0 ? "positive" : "negative";
+        idxCrudePrice.textContent = fmt(crude.last_price);
+        idxCrudePrice.className = `index-price ${cls}`;
+        idxCrudeChange.textContent = `${fmtSigned(crude.change)} (${fmtSigned(crude.change_pct)}%)`;
+        idxCrudeChange.className = `index-change ${cls}`;
+        flash(idxCrudeWrap, crude.last_price, prevPrices[crudeSym]);
+      }
+    }
   }
 
   function updateValues() {
     for (const r of rows) {
       for (const side of ["a", "b"]) {
         const leg = r[side];
+        const mode = getLegMode(leg, side);
         const symEl = document.getElementById(`sym-${r.id}-${side}`);
         const ltpEl = document.getElementById(`ltp-${r.id}-${side}`);
         if (!symEl || !ltpEl) continue;
@@ -344,19 +465,25 @@
           ltpEl.textContent = "--";
           continue;
         }
-        symEl.textContent = sym.replace(/^NFO:/, "");
+        symEl.textContent = sym.replace(/^(NFO|MCX):/, "");
         symEl.className = "opt-symbol";
         const q = quotes[sym];
         if (q) {
-          ltpEl.textContent = fmt(q.last_price);
-          flash(ltpEl, q.last_price, prevPrices[sym]);
+          const val = getQuotePrice(q, mode);
+          if (val !== null) {
+            ltpEl.textContent = fmt(val);
+            const prev = prevPrices[`${sym}|${mode}`];
+            flash(ltpEl, val, prev);
+          } else {
+            ltpEl.textContent = "--";
+          }
         } else {
           ltpEl.textContent = "…";
         }
       }
 
-      const pA = getLegPrice(r.a);
-      const pB = getLegPrice(r.b);
+      const pA = getLegPrice(r.a, "a");
+      const pB = getLegPrice(r.b, "b");
       const diffEl = document.getElementById(`diff-${r.id}`);
       if (!diffEl) continue;
 
@@ -376,14 +503,16 @@
 
   function getActiveSymbols() {
     const set = new Set(TOP_INDICES);
-    for (const tabRows of tabState.tabs) {
+    const crudeSym = getCrudeFutureSymbol();
+    if (crudeSym) set.add(crudeSym);
+    tabState.tabs.forEach((tabRows, tabIdx) => {
       for (const r of tabRows) {
-        const sA = resolveSymbol(r.a);
-        const sB = resolveSymbol(r.b);
+        const sA = resolveSymbol(r.a, tabIdx);
+        const sB = resolveSymbol(r.b, tabIdx);
         if (sA) set.add(sA);
         if (sB) set.add(sB);
       }
-    }
+    });
     return [...set].sort();
   }
 
@@ -448,13 +577,20 @@
         if (!tick || !tick.symbol) return;
         const prev = quotes[tick.symbol];
         prevPrices[tick.symbol] = prev ? prev.last_price : undefined;
+        prevPrices[`${tick.symbol}|ltp`] = prev ? prev.last_price : undefined;
+        prevPrices[`${tick.symbol}|bid`] = prev && prev.bid !== null ? prev.bid : undefined;
+        prevPrices[`${tick.symbol}|ask`] = prev && prev.ask !== null ? prev.ask : undefined;
         quotes[tick.symbol] = tick;
 
         setAuthExpired(false);
         setStatus("live", "LIVE • WS");
         lastUpdated.textContent = new Date().toLocaleTimeString("en-IN", { hour12: false });
 
-        if (tick.symbol === "NSE:NIFTY 50" || tick.symbol === "NSE:NIFTY BANK") {
+        if (
+          tick.symbol === "NSE:NIFTY 50" ||
+          tick.symbol === "NSE:NIFTY BANK" ||
+          tick.symbol === getCrudeFutureSymbol()
+        ) {
           updateTopIndices();
         } else {
           updateValues();
@@ -469,17 +605,30 @@
 
   async function loadOptionsMetadata() {
     try {
-      const res = await fetch("/api/nifty-options", { cache: "no-store" });
-      const data = await res.json();
-      if (res.status === 401 || data.auth_expired) {
+      const [niftyRes, crudeRes] = await Promise.all([
+        fetch("/api/nifty-options", { cache: "no-store" }),
+        fetch("/api/crude-options", { cache: "no-store" }),
+      ]);
+      const niftyData = await niftyRes.json();
+      const crudeData = await crudeRes.json();
+
+      if (
+        niftyRes.status === 401 ||
+        niftyData.auth_expired ||
+        crudeRes.status === 401 ||
+        crudeData.auth_expired
+      ) {
         setAuthExpired(true);
         setStatus("error", "Auth Required");
         return;
       }
-      if (!res.ok) throw new Error(data.error || "Failed to load NIFTY options");
-      optionsMeta = data;
+
+      if (niftyRes.ok) optionsMeta = niftyData;
+      if (crudeRes.ok) crudeOptionsMeta = crudeData;
+
       buildDatalists();
       ensureDefaultExpiries();
+      updateTopIndices();
       renderTable();
       pushSubscription();
     } catch (_) {
@@ -488,6 +637,22 @@
   }
 
   // Events
+  if (optThead) {
+    optThead.addEventListener("click", (e) => {
+      const btn = e.target.closest(".pm-btn");
+      if (!btn) return;
+      const side = btn.dataset.pmSide;
+      const mode = btn.dataset.pmMode;
+      if ((side !== "a" && side !== "b") || !["ltp", "bid", "ask"].includes(mode)) return;
+      priceMode[side] = mode;
+      for (const r of rows) {
+        r[side].priceMode = mode;
+      }
+      saveRows();
+      renderTable();
+    });
+  }
+
   if (bulkRow) {
     bulkRow.addEventListener("change", (e) => {
       const sel = e.target.closest("select[data-bulk-field='expiry']");
@@ -557,7 +722,8 @@
   });
 
   addRowBtn.addEventListener("click", () => {
-    const exp = optionsMeta.expiries[0] || "";
+    const meta = getMetaForTab(activeTab);
+    const exp = meta.expiries[0] || "";
     rows.push({ id: uid(), a: makeLeg(exp, "", "CE"), b: makeLeg(exp, "", "PE") });
     saveRows();
     renderTable();
@@ -573,7 +739,7 @@
       const strikeInput = rowsBody.querySelector(
         `input[data-row="${sel.dataset.row}"][data-side="${sel.dataset.side}"][data-field="strike"]`
       );
-      if (strikeInput) strikeInput.setAttribute("list", sel.value ? `strikes-${sel.value}` : "");
+      if (strikeInput) strikeInput.setAttribute("list", getDatalistId(sel.value, activeTab));
       syncBulkControls();
       updateValues();
       pushSubscription();
@@ -592,6 +758,23 @@
   });
 
   rowsBody.addEventListener("click", (e) => {
+    const pmBtn = e.target.closest(".leg-pm-btn");
+    if (pmBtn) {
+      const row = rows.find((r) => r.id === pmBtn.dataset.row);
+      if (!row) return;
+      const side = pmBtn.dataset.side;
+      const mode = pmBtn.dataset.pmMode;
+      if (!["ltp", "bid", "ask"].includes(mode)) return;
+      row[side].priceMode = mode;
+      saveRows();
+      const wrap = pmBtn.parentElement;
+      wrap.querySelectorAll(".leg-pm-btn").forEach((b) => b.classList.remove("active"));
+      pmBtn.classList.add("active");
+      syncPriceModeControls();
+      updateValues();
+      return;
+    }
+
     const typeBtn = e.target.closest(".type-btn");
     if (typeBtn) {
       const row = rows.find((r) => r.id === typeBtn.dataset.row);
@@ -654,7 +837,7 @@
   });
 
   retryAuthBtn.addEventListener("click", () => {
-    if (!optionsMeta.expiries.length) loadOptionsMetadata();
+    if (!optionsMeta.expiries.length || !crudeOptionsMeta.expiries.length) loadOptionsMetadata();
     connectStream();
   });
 
@@ -673,6 +856,7 @@
 
   // Boot
   updateTabButtons();
+  syncPriceModeControls();
   renderTable();
   loadSavedStateFromFile();
   connectStream();

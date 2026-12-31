@@ -34,6 +34,12 @@
           <span class="index-price" id="idxBankPrice">--</span>
           <span class="index-change" id="idxBankChange">--</span>
         </div>
+        <span class="index-sep"></span>
+        <div class="index-item" id="idxCrudeWrap">
+          <span class="index-label" id="idxCrudeLabel">CRUDEOIL</span>
+          <span class="index-price" id="idxCrudePrice">--</span>
+          <span class="index-change" id="idxCrudeChange">--</span>
+        </div>
       </div>
     </div>
 
@@ -64,8 +70,8 @@
   <main class="container">
     <div class="page-head">
       <div>
-        <h1>NFO NIFTY Options Difference</h1>
-        <p class="subtitle">Pick Expiry, Strike, and CE / PE in both columns to see the live difference (A − B).</p>
+        <h1 id="pageTitle">NFO NIFTY Options Difference</h1>
+        <p class="subtitle" id="pageSubtitle">Pick Expiry, Strike, and CE / PE in both columns to see the live difference (A − B).</p>
       </div>
       <button class="btn btn-primary" id="addRowBtn" type="button">+ Add Row</button>
     </div>
@@ -74,6 +80,7 @@
       <button class="tab-btn active" type="button" role="tab" data-tab="0" aria-selected="true">Tab 1</button>
       <button class="tab-btn" type="button" role="tab" data-tab="1" aria-selected="false">Tab 2</button>
       <button class="tab-btn" type="button" role="tab" data-tab="2" aria-selected="false">Tab 3</button>
+      <button class="tab-btn" type="button" role="tab" data-tab="3" aria-selected="false">Tab 4 • CRUDEOIL</button>
     </div>
 
     <div class="table-card">
@@ -82,8 +89,26 @@
           <thead>
             <tr>
               <th class="col-num">#</th>
-              <th>Option A <span class="th-sub">Expiry • Strike • CE/PE</span></th>
-              <th>Option B <span class="th-sub">Expiry • Strike • CE/PE</span></th>
+              <th>
+                <div class="th-head-row">
+                  <div>Option A <span class="th-sub">Expiry • Strike • CE/PE</span></div>
+                  <div class="price-mode-toggle" role="group" aria-label="Option A price source">
+                    <button type="button" class="pm-btn active" data-pm-side="a" data-pm-mode="ltp" title="Use Last Traded Price">LTP</button>
+                    <button type="button" class="pm-btn" data-pm-side="a" data-pm-mode="bid" title="Use Top Bid Price">Bid</button>
+                    <button type="button" class="pm-btn" data-pm-side="a" data-pm-mode="ask" title="Use Top Ask Price">Ask</button>
+                  </div>
+                </div>
+              </th>
+              <th>
+                <div class="th-head-row">
+                  <div>Option B <span class="th-sub">Expiry • Strike • CE/PE</span></div>
+                  <div class="price-mode-toggle" role="group" aria-label="Option B price source">
+                    <button type="button" class="pm-btn active" data-pm-side="b" data-pm-mode="ltp" title="Use Last Traded Price">LTP</button>
+                    <button type="button" class="pm-btn" data-pm-side="b" data-pm-mode="bid" title="Use Top Bid Price">Bid</button>
+                    <button type="button" class="pm-btn" data-pm-side="b" data-pm-mode="ask" title="Use Top Ask Price">Ask</button>
+                  </div>
+                </div>
+              </th>
               <th class="col-diff num">Difference (A − B)</th>
               <th class="col-act"></th>
             </tr>
